@@ -1,27 +1,27 @@
-﻿
-const MODEL = "gemini-3.5-flash";
-const GEMINI_TIMEOUT = 20000;
 
-function corsHeaders(origin, allowedOrigins) {
-  const allowed = (allowedOrigins || "")
+const MODEL = "gemini-3.5-flash";
+const GEMINI_TIMEOUT_MS = 100000;
+const MAX_RETRIES = 3;
+
+// CORS configuration
+function getCorsHeaders(origin, env) {
+  const allowed = (env.ALLOWED_ORIGINS || "")
     .split(",")
     .map(value => value.trim())
     .filter(Boolean);
 
-  const permittedOrigin = allowed.includes("*")
-    ? "*"
-    : allowed.includes(origin)
-      ? origin
-      : "";
+  const allowedOrigin = allowed.includes(origin) ? origin : "";
 
   return {
-    "Access-Control-Allow-Origin": permittedOrigin,
+    "Access-Control-Allow-Origin": allowedOrigin,
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "86400",
     "Vary": "Origin"
   };
 }
 
+// JSON response helper
 function json(data, status, cors) {
   return new Response(JSON.stringify(data), {
     status,
@@ -32,19 +32,46 @@ function json(data, status, cors) {
   });
 }
 
+// Gemini request with automatic retry
+async function fetchWithRetry(url, options, maxRetries = MAX_RETRIES) {
+  let lastResponse;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    lastResponse = await fetch(url, options);
+
+    // Retry only temporary server errors
+    if (![502, 503, 504].includes(lastResponse.status)) {
+      return lastResponse;
+    }
+
+    if (attempt === maxRetries) {
+      return lastResponse;
+    }
+
+    // Exponential backoff with jitter
+    const delay = Math.min(1000 * (2 ** attempt), 8000);
+    const jitter = Math.random() * 500;
+
+    await new Promise(resolve =>
+      setTimeout(resolve, delay + jitter)
+    );
+  }
+
+  return lastResponse;
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
+    const cors = getCorsHeaders(origin, env);
+    const url = new URL(request.url);
 
-    const cors = corsHeaders(
-      origin,
-      env.ALLOWED_ORIGINS
-    );
-
-    // Browser preflight
+    // Handle browser preflight
     if (request.method === "OPTIONS") {
       if (!cors["Access-Control-Allow-Origin"]) {
-        return new Response(null, { status: 403 });
+        return new Response("Origin not allowed.", {
+          status: 403
+        });
       }
 
       return new Response(null, {
@@ -53,183 +80,194 @@ export default {
       });
     }
 
-    const url = new URL(request.url);
-
+    // Validate endpoint
     if (url.pathname !== "/api/chat") {
-      return json({ error: "Not found." }, 404, cors);
+      return json({
+        error: "Route not found. Use /api/chat."
+      }, 404, cors);
     }
 
     if (request.method !== "POST") {
-      return json(
-        { error: "Method not allowed." },
-        405,
-        cors
-      );
+      return json({
+        error: "Method not allowed."
+      }, 405, cors);
     }
 
+    // Validate origin
     if (!cors["Access-Control-Allow-Origin"]) {
-      return json(
-        { error: "Origin not allowed." },
-        403,
-        cors
-      );
+      return json({
+        error: "Website origin is not allowed. Check ALLOWED_ORIGINS."
+      }, 403, cors);
     }
 
-    // Cloudflare secret
+    // Check Cloudflare secret
     if (!env.GEMINI_API_KEY) {
-      return json(
-        { error: "API key is not configured." },
-        500,
-        cors
-      );
+      return json({
+        error: "GEMINI_API_KEY secret is missing from Cloudflare."
+      }, 500, cors);
     }
+
+    // Parse request
+    let body;
 
     try {
-      const body = await request.json();
-      const contents = body?.contents;
+      body = await request.json();
+    } catch {
+      return json({
+        error: "Request body must be valid JSON."
+      }, 400, cors);
+    }
 
+    const contents = body?.contents;
+
+    if (
+      !Array.isArray(contents) ||
+      contents.length < 1 ||
+      contents.length > 20
+    ) {
+      return json({
+        error: "Invalid chat history. Send between 1 and 20 messages."
+      }, 400, cors);
+    }
+
+    // Validate conversation
+    let totalChars = 0;
+
+    for (const item of contents) {
       if (
-        !Array.isArray(contents) ||
-        contents.length < 1 ||
-        contents.length > 20
+        !["user", "model"].includes(item?.role) ||
+        !Array.isArray(item?.parts) ||
+        item.parts.length === 0
       ) {
-        return json(
-          { error: "Invalid chat history." },
-          400,
-          cors
-        );
+        return json({
+          error: "Invalid message format."
+        }, 400, cors);
       }
 
-      let totalChars = 0;
-
-      for (const item of contents) {
-        if (
-          !["user", "model"].includes(item?.role) ||
-          !Array.isArray(item?.parts)
-        ) {
-          return json(
-            { error: "Invalid message format." },
-            400,
-            cors
-          );
+      for (const part of item.parts) {
+        if (typeof part?.text !== "string") {
+          return json({
+            error: "Each message part must contain text."
+          }, 400, cors);
         }
 
-        for (const part of item.parts) {
-          if (typeof part?.text !== "string") {
-            return json(
-              { error: "Invalid message content." },
-              400,
-              cors
-            );
-          }
-
-          totalChars += part.text.length;
-        }
+        totalChars += part.text.length;
       }
+    }
 
-      if (totalChars > 30000) {
-        return json(
-          { error: "Conversation too long." },
-          413,
-          cors
-        );
-      }
+    if (totalChars > 30000) {
+      return json({
+        error: "Conversation is too long. Start a new chat."
+      }, 413, cors);
+    }
 
-      // Gemini request with timeout
-      const controller = new AbortController();
+    // Prepare Gemini request
+    const controller = new AbortController();
 
-      const timeout = setTimeout(
-        () => controller.abort(),
-        GEMINI_TIMEOUT
-      );
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, GEMINI_TIMEOUT_MS);
 
-      let upstream;
+    try {
+      const apiUrl =
+        `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
-      try {
-        upstream = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              systemInstruction: {
-                parts: [{
-                  text: `
-You are StudyBuddy, a helpful AI study companion.
+      const requestOptions = {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": env.GEMINI_API_KEY
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: `You are StudyBuddy, a helpful AI study companion.
 
 Explain concepts clearly and accurately.
-Use examples wherever useful.
-Provide step-by-step solutions for academic problems.
-Adapt explanations to the student's question.
-Do not invent facts.
-                  `
-                }]
-              },
+Use simple language and practical examples.
+Provide step-by-step academic explanations.
+Adapt explanations to the student's level.
+Help with quizzes, flashcards, coding and study plans.
+Do not invent facts.`
+            }]
+          },
 
-              contents,
+          contents,
 
-              generationConfig: {
-                temperature: 0.7,
-                maxOutputTokens: 2048
-              }
-            }),
-            signal: controller.signal
+          generationConfig: {
+            maxOutputTokens: 2048,
+            temperature: 0.7
           }
-        );
-      } finally {
-        clearTimeout(timeout);
-      }
+        }),
+
+        signal: controller.signal
+      };
+
+      // Call Gemini with retry support
+      const upstream = await fetchWithRetry(
+        apiUrl,
+        requestOptions
+      );
 
       const result = await upstream.json().catch(() => ({}));
 
+      // Handle Gemini errors
       if (!upstream.ok) {
+        const message =
+          result?.error?.message ||
+          "Gemini rejected the request.";
+
         console.error(
           "Gemini API error:",
           upstream.status,
-          result
+          message
         );
 
-        return json(
-          {
-            error:
-              result.error?.message ||
-              "Gemini API request failed.",
-            status: upstream.status
-          },
-          502,
-          cors
-        );
+        return json({
+          error: message,
+          upstreamStatus: upstream.status,
+          model: MODEL
+        }, 502, cors);
       }
 
-      const answer = result.candidates?.[0]?.content?.parts
+      // Extract AI response
+      const answer = result?.candidates?.[0]?.content?.parts
         ?.map(part => part.text || "")
         .join("")
         .trim();
 
       if (!answer) {
-        return json(
-          { error: "Gemini returned no text." },
-          502,
-          cors
-        );
+        const reason = result?.promptFeedback?.blockReason;
+
+        return json({
+          error: reason
+            ? `Gemini blocked this prompt (${reason}). Try rephrasing it.`
+            : "Gemini returned no text. Please try again."
+        }, 502, cors);
       }
 
-      return json({ answer }, 200, cors);
+      // Successful response
+      return json({
+        answer,
+        model: MODEL
+      }, 200, cors);
 
     } catch (error) {
-      console.error("Worker error:", error);
+      const timedOut = error?.name === "AbortError";
 
-      return json(
-        {
-          error: error.name === "AbortError"
-            ? "Gemini request timed out. Please try again."
-            : "Invalid request or temporary server error."
-        },
-        error.name === "AbortError" ? 504 : 400,
-        cors
+      console.error(
+        "Worker request failed:",
+        error?.message || error
       );
+
+      return json({
+        error: timedOut
+          ? "Gemini request timed out. Please try again."
+          : "Could not connect to Gemini. Check Cloudflare logs."
+      }, timedOut ? 504 : 502, cors);
+
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 };
