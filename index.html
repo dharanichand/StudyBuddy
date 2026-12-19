@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="StudyBuddy — your AI-powered study companion.">
+  <title>StudyBuddy — AI Study Companion</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css"><script src="app.js" defer></script>
+</head>
+<body>
+<main class="app">
+  <header class="topbar">
+    <a class="brand" href="#"><span class="brand-mark">✦</span>StudyBuddy</a>
+    <div class="top-actions">
+      <span class="status" id="connectionStatus"><i></i> Gemini · checking configuration</span>
+    </div>
+  </header>
+  <section class="layout">
+    <aside class="sidebar">
+      <div class="profile"><div class="avatar">S</div><div><strong>Your study space</strong><small>Learn at your own pace</small></div></div>
+      <p class="side-label">STUDY TOOLS</p>
+      <button class="tool active" data-prompt="Explain this topic in simple words, then give me an example: ">◉ &nbsp; Explain a topic</button>
+      <button class="tool" data-prompt="Create a 5-question quiz about this topic, with an answer key at the end: ">✓ &nbsp; Create a quiz</button>
+      <button class="tool" data-prompt="Create 8 revision flashcards in Front / Back format about: ">▤ &nbsp; Flashcards</button>
+      <button class="tool" data-prompt="Create a realistic study plan with breaks and active recall for: ">◷ &nbsp; Study plan</button>
+      <button class="tool" data-prompt="Help me understand and debug this code. Explain the issue and show a corrected version:\n">{ } &nbsp; Coding help</button>
+      <div class="side-tip"><strong>Study tip</strong><p>Ask for a quiz after an explanation. Active recall helps you check what you really understand.</p></div>
+      <button id="clearBtn" class="clear-btn">↻ Start a new chat</button>
+    </aside>
+    <section class="chat-panel" aria-label="StudyBuddy chat">
+      <div class="chat-heading"><div><p class="eyebrow">YOUR PERSONAL AI STUDY COMPANION</p><h1>What are we learning today?</h1><p class="subheading">Ask a question, practise a topic, or plan your study session.</p></div><div class="sparkle">✧</div></div>
+      <div id="messages" class="messages" aria-live="polite">
+        <article class="message bot"><div class="message-avatar">✦</div><div class="bubble-wrap"><span class="sender">StudyBuddy</span><div class="bubble">Hi! I'm StudyBuddy, powered by Gemini. I can explain topics, create quizzes and flashcards, help with coding, and build study plans.\n\nWhat are you studying today?</div></div></article>
+      </div>
+      <div class="suggestions" id="suggestions">
+        <button class="suggestion" data-text="Explain the OSI model in simple words with an analogy.">Explain the OSI model</button>
+        <button class="suggestion" data-text="Create a 5-question quiz about HTML and CSS with answers at the end.">Quiz me on HTML/CSS</button>
+        <button class="suggestion" data-text="Make revision flashcards about JavaScript fundamentals.">JavaScript flashcards</button>
+      </div>
+      <form id="chatForm" class="composer"><label class="sr-only" for="userInput">Your message</label><textarea id="userInput" rows="1" maxlength="6000" placeholder="Ask StudyBuddy anything..." required></textarea><button class="send-btn" id="sendBtn" type="submit" aria-label="Send">➤</button></form>
+      <p class="disclaimer">AI can make mistakes. Check important facts against your class materials. This public frontend contains a visible API key.</p>
+    </section>
+  </section>
+</main>
+
+
+</body></html>
