@@ -1,0 +1,6 @@
+﻿name = "studybuddy-api"
+main = "worker.js"
+compatibility_date = "2026-12-19"
+
+[vars]
+ALLOWED_ORIGINS = "https://studybuddy-chatbot.studybuddy-dc26.workers.dev,https://dharanichand.github.io"
